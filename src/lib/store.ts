@@ -21,6 +21,8 @@ async function load(id: string): Promise<Game> {
     throw error;
   });
   if (!value) throw new GameError("Game not found. Check the room code.", 404);
+  value.playerTokens ??= {};
+  value.claims ??= [];
   return value;
 }
 async function saveLocal(game: Game) {
@@ -59,7 +61,7 @@ export async function updateGame(id: string, update: (game: Game) => boolean): P
       if (!update(game)) return game;
       game.version++;
       if (!redis) { await saveLocal(game); return game; }
-      // Compare-and-swap keeps simultaneous manager actions and polling atomic.
+      // Compare-and-swap preserves call order across simultaneous requests.
       const saved = await redis.eval<[number, string], number>(
         "local g=redis.call('GET',KEYS[1]); if not g then return 0 end; if cjson.decode(g).version~=tonumber(ARGV[1]) then return 0 end; redis.call('SET',KEYS[1],ARGV[2]); return 1",
         [key(id)], [version, JSON.stringify(game)],

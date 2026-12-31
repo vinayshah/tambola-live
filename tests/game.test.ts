@@ -58,6 +58,29 @@ test("invalid inputs do not change game settings", () => {
   assert.throws(() => act(game, { type: "player-add", name: "Test", tickets: -1 }));
 });
 
+test("player registration closes on start, stays closed while paused and finished, and reopens for a new round", () => {
+  const game = newGame();
+  game.settings.maxNumber = 1;
+  const addPlayer = { type: "player-add", name: "Priya", tickets: 2 };
+  act(game, addPlayer);
+  const players = structuredClone(game.players);
+  const expectClosed = () => {
+    assert.throws(() => act(game, addPlayer), /Player registration is closed/);
+    assert.deepEqual(game.players, players);
+  };
+  act(game, { type: "start" });
+  expectClosed();
+  act(game, { type: "pause" });
+  expectClosed();
+  act(game, { type: "start" });
+  act(game, { type: "draw" });
+  assert.equal(game.status, "finished");
+  expectClosed();
+  act(game, { type: "reset" });
+  act(game, { type: "player-add", name: "Alex", tickets: 1 });
+  assert.deepEqual(game.players.map(player => player.name), ["Priya", "Alex"]);
+});
+
 test("verified winners must be registered; new rounds preserve roster but clear awards", () => {
   const game = newGame();
   act(game, { type: "player-add", name: "Priya", tickets: 2 });

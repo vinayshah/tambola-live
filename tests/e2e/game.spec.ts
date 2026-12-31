@@ -18,6 +18,74 @@ test.afterAll(async () => {
   }
 });
 
+for (const width of [320, 390, 768]) {
+  test(`game controls and dialogs fit a ${width}px mobile viewport`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 812 });
+    const expectFits = async (selector: string) => {
+      const bounds = await page.locator(selector).evaluateAll(elements => elements.map(element => {
+        const rect = element.getBoundingClientRect();
+        return { left: rect.left, right: rect.right, width: rect.width, client: element.clientWidth, scroll: element.scrollWidth };
+      }));
+      expect(bounds.length).toBeGreaterThan(0);
+      for (const bound of bounds) {
+        expect(bound.left).toBeGreaterThanOrEqual(0);
+        expect(bound.right).toBeLessThanOrEqual(width);
+        expect(bound.scroll).toBeLessThanOrEqual(bound.client + 1);
+      }
+    };
+
+    await page.goto("/");
+    await expectFits(".topbar, .header-right, .tabs, .tabs button, .number-cell");
+    const help = page.getByRole("button", { name: "How to play" });
+    expect((await help.boundingBox())!.width).toBeGreaterThanOrEqual(44);
+    await help.click();
+    await expectFits(".modal, .help-steps");
+    await page.getByRole("button", { name: "Close dialog" }).click();
+    await page.getByRole("button", { name: "Create a game", exact: true }).click();
+    await expect(page).toHaveURL(/\/game\/[A-F0-9]{8}$/);
+    rooms.push(page.url().split("/").at(-1)!);
+    await page.getByRole("button", { name: "Game settings", exact: true }).click();
+    await expectFits(".modal, .form-grid, .form-grid input, .form-grid select");
+    if (width <= 520) {
+      expect((await page.getByRole("combobox", { name: "Calling mode", exact: true }).boundingBox())!.width).toBeGreaterThan(200);
+    }
+    await page.getByLabel("Game name", { exact: true }).fill("A".repeat(60));
+    await page.getByLabel("Maximum number", { exact: true }).fill("999");
+    await page.getByLabel("Price per ticket", { exact: true }).fill("1000");
+    await page.getByRole("button", { name: "Save game settings" }).click();
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await expectFits(".hero-copy, .number-cell");
+    await page.getByRole("tab", { name: /Players/ }).click();
+    await page.getByLabel("Player name").fill("P".repeat(60));
+    await page.getByLabel("Number of tickets").fill("100");
+    await page.getByRole("button", { name: "Add player" }).click();
+    await expect(page.locator(".player-row")).toHaveCount(1);
+    await expectFits(".inline-form, .player-row, .player-row > *");
+    await page.getByRole("tab", { name: "Prizes", exact: true }).click();
+    await page.getByLabel("Custom position").fill("Lucky".repeat(12));
+    await page.getByRole("button", { name: "Add prize" }).click();
+    await expect(page.locator(".prize-row")).toHaveCount(7);
+    await expectFits(".prize-row, .prize-row > *, .mini-prizes > div");
+    await page.getByRole("button", { name: "Invite players", exact: true }).click();
+    await expect(page.getByRole("img", { name: /Scan to join/ })).toBeVisible();
+    await expectFits(".modal, .qr-container, .copy-field");
+    await page.getByRole("button", { name: "Close dialog" }).click();
+    await page.getByRole("button", { name: "New round", exact: true }).click();
+    await expectFits(".modal, .modal-actions, .modal-actions .button");
+    await page.getByRole("button", { name: "Keep playing", exact: true }).click();
+    await page.getByRole("tab", { name: "Number board", exact: true }).click();
+    await page.getByRole("button", { name: "Start the game", exact: true }).click();
+    await page.getByRole("button", { name: "Draw next number", exact: true }).click();
+    await expect(page.locator(".draw-notice")).toBeVisible();
+    await expectFits(".draw-notice, .draw-notice > *");
+    await page.getByRole("button", { name: "Dismiss number pop-up", exact: true }).click();
+    await page.getByRole("tab", { name: "Prizes", exact: true }).click();
+    await page.locator(".prize-row").first().getByRole("button", { name: "Award", exact: true }).click();
+    await page.getByRole("checkbox", { name: "P".repeat(60), exact: true }).check();
+    await expectFits(".modal, .winner-list, .winner-list label");
+  });
+}
+
 test("host and player stay in sync through configuration, calling, awards and new rounds", async ({ page, browser }) => {
   const errors: string[] = [];
   page.on("pageerror", e => errors.push(e.message));
@@ -114,6 +182,54 @@ test("host and player stay in sync through configuration, calling, awards and ne
   await expect(page.getByRole("button", { name: "Start the game", exact: true })).toBeVisible();
   expect(errors).toEqual([]);
   await playerContext.close();
+});
+
+test("player registration is locked in started rounds and reopens after reset", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "Create a game", exact: true }).click();
+  await expect(page).toHaveURL(/\/game\/[A-F0-9]{8}$/);
+  const id = page.url().split("/").at(-1)!;
+  rooms.push(id);
+  await page.getByRole("button", { name: "Game settings", exact: true }).click();
+  await page.getByLabel("Maximum number", { exact: true }).fill("1");
+  await page.getByRole("button", { name: "Save game settings" }).click();
+  await page.getByRole("tab", { name: /Players/ }).click();
+  await page.getByLabel("Player name").fill("Priya");
+  await page.getByRole("button", { name: "Add player", exact: true }).click();
+  await expect(page.locator(".player-row")).toHaveCount(1);
+  const token = await page.evaluate(id => localStorage.getItem(`tambola-manager:${id}`)!, id);
+  const expectClosed = async () => {
+    await page.getByRole("tab", { name: /Players/ }).click();
+    await expect(page.getByRole("button", { name: "Add player", exact: true })).toHaveCount(0);
+    await expect(page.getByText("Player registration is closed for this round.", { exact: false })).toBeVisible();
+    const state = await (await page.request.get(`/api/games/${id}`)).json();
+    const denied = await page.request.post(`/api/games/${id}`, {
+      headers: { "x-manager-token": token },
+      data: { type: "player-add", name: "Late arrival", tickets: 1, version: state.version },
+    });
+    expect(denied.status()).toBe(400);
+    expect(await denied.json()).toMatchObject({ error: expect.stringContaining("Player registration is closed") });
+    const unchanged = await (await page.request.get(`/api/games/${id}`)).json();
+    expect(unchanged.players).toEqual(state.players);
+    await page.getByRole("tab", { name: "Number board", exact: true }).click();
+  };
+  await page.getByRole("tab", { name: "Number board", exact: true }).click();
+  await page.getByRole("button", { name: "Start the game", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Draw next number", exact: true })).toBeVisible();
+  await expectClosed();
+  await page.getByRole("button", { name: "Pause game", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Resume game", exact: true })).toBeVisible();
+  await expectClosed();
+  await page.getByRole("button", { name: "Resume game", exact: true }).click();
+  await page.getByRole("button", { name: "Draw next number", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Every number called!", exact: true })).toBeVisible();
+  await expectClosed();
+  await page.getByRole("button", { name: "New round", exact: true }).click();
+  await page.getByRole("button", { name: "Start new round", exact: true }).click();
+  await page.getByRole("tab", { name: /Players/ }).click();
+  await page.getByLabel("Player name").fill("Alex");
+  await page.getByRole("button", { name: "Add player", exact: true }).click();
+  await expect(page.locator(".player-row")).toHaveCount(2);
 });
 
 test("automatic calling runs once per interval, pauses and finishes without repeats", async ({ page }) => {
